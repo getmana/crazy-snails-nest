@@ -32,6 +32,8 @@ Keeping them current:
 - `npm run lint:check`, `npm run typecheck`, `npm run build`, `npm test`
 - One spec: `npx jest --testPathPatterns <name>`
 - `npx prisma migrate dev`, `npx prisma generate`, `npx prisma db seed`
+- `npm run migrate:deploy`: production migrations only. Fails unless `DIRECT_DATABASE_URL` is set;
+  local development stays on `npx prisma migrate dev`.
 - A task is done only when lint:check, typecheck, build and the related tests pass (the same
   checks CI runs). Jest does not type-check, so typecheck is mandatory; build catches what
   typecheck doesn't (`tsconfig.build.json`, `nest-cli.json`).
@@ -50,6 +52,8 @@ Keeping them current:
 - Error format is custom `{ statusCode, code, message }`, chosen over RFC 9457. `code` drives FE i18n.
 - Services return Prisma results, with no response-mapping layer yet. (Planned to revisit.)
 - Unit tests only. Integration/e2e tests against a test DB are planned.
+- Pooled `DATABASE_URL` for the API, direct `DIRECT_DATABASE_URL` for the Prisma CLI. Production
+  migrations run only through `npm run migrate:deploy` ([ADR 0003](docs/decisions/0003-production-migrations-direct-url-guard.md)).
 
 ## Open questions
 Known gaps waiting on a decision. Don't fix them in passing and don't build on them; flag
