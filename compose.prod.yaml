@@ -1,0 +1,49 @@
+name: crazy-snails-api
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
+services:
+  api:
+    image: ghcr.io/getmana/crazy-snails-nest:${API_IMAGE_TAG:-latest}
+    init: true
+    restart: unless-stopped
+    env_file: api.env
+    environment:
+      TRUST_PROXY: 172.30.0.2
+    volumes:
+      - ./uploads:/app/uploads
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2.11
+    restart: unless-stopped
+    depends_on:
+      - api
+    env_file: caddy.env
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    volumes:
+      - ./caddy:/etc/caddy:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      default:
+        ipv4_address: 172.30.0.2
+    logging: *default-logging
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          ip_range: 172.30.0.128/25
+
+volumes:
+  caddy_data:
+  caddy_config:

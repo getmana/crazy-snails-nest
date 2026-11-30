@@ -307,7 +307,7 @@ The production image is built off the server (a laptop, later CI) and pulled fro
 - **Why `prisma` and `dotenv` are in `dependencies`:** the runtime image has no devDependencies, yet `migrate:deploy` runs the Prisma CLI, which loads `prisma.config.ts` (`import 'dotenv/config'`), and the compiled backfills import `dotenv/config` too. `typescript` also ends up in the runtime image, as an optional peer of `@prisma/client` that npm installs because the root has it.
 - **Uploads:** the app serves `<cwd>/uploads` (`FILE_UPLOAD_URL`), and `StorageService` writes there, which is `/app/uploads` in the image. The directory is created owned by `node`. Mount the host's uploads folder at `/app/uploads`. Everything else in `/app` is owned by root and read-only to the app.
 - **Environment:** the image contains no `.env` file and no secrets (`.dockerignore` excludes `.env*`). Variables come from the process environment (`docker run -e`/`--env-file`, Compose `env_file:`), which is also what the `migrate:deploy` guard reads ([decision 0003](decisions/0003-production-migrations-direct-url-guard.md)). `PORT` defaults to 4000 to match `EXPOSE`; the environment can override it.
-- **Shutdown:** Node runs as PID 1 and the app registers no SIGTERM handler (no `enableShutdownHooks()`), so a plain `docker stop` waits for the timeout and then kills it (exit 137). With an init process (`docker run --init`, Compose `init: true`) it exits on SIGTERM at once. That stops the process, but Nest's shutdown hooks still don't run.
+- **Shutdown:** Node runs as PID 1 and the app registers no SIGTERM handler (no `enableShutdownHooks()`), so a plain `docker stop` waits for the timeout and then kills it (exit 137). With an init process (`docker run --init`, or `init: true` as in `compose.prod.yaml`) it exits on SIGTERM at once (exit 143). That stops the process, but Nest's shutdown hooks still don't run.
 
 Commands:
 
@@ -324,6 +324,50 @@ docker compose run --rm api npm run migrate:deploy   # with Compose
 # Backfill (reads uploads, so mount them)
 docker run --rm -e DATABASE_URL -v "$PWD/uploads:/app/uploads" cs-api:local node dist/prisma/backfills/<name>.js
 ```
+
+### Production compose (`compose.prod.yaml`, `caddy/Caddyfile`)
+
+The instance runs two services under the pinned Compose project name `crazy-snails-api`, so container, network and volume names don't depend on the folder name. Why Caddy, and why the API trusts its address: [decision 0004](decisions/0004-caddy-in-docker-trust-its-container-ip.md).
+
+- **`api`:** the GHCR image, tag `${API_IMAGE_TAG:-latest}`. `init: true` lets `docker compose stop` end it on SIGTERM instead of waiting for SIGKILL (Shutdown above). `env_file: api.env` puts the variables in the process environment, which the `migrate:deploy` guard needs ([decision 0003](decisions/0003-production-migrations-direct-url-guard.md)). `TRUST_PROXY` is set in the file itself, not in `api.env`, and Compose `environment` wins over `env_file`. `./uploads` is mounted at `/app/uploads`. It publishes no port.
+- **`caddy`:** `caddy:2.11`, ports 80, 443 and 443/udp (HTTP/3). `./caddy` is mounted read-only at `/etc/caddy` as a directory, not the file, as the image's docs advise. The named volume `caddy_data` holds the certificates and must persist; `caddy_config` holds Caddy's saved config. `env_file: caddy.env` supplies `ACME_EMAIL`, which the Caddyfile reads as `{$ACME_EMAIL}` before parsing. Without it, Caddy refuses to start.
+- **Caddyfile:** `api.crazy-snails.com.ua` with automatic HTTPS, `encode`, and `reverse_proxy api:4000`. Caddy sets `X-Forwarded-For`/`-Proto`/`-Host` and ignores the values clients send.
+- **Network:** subnet `172.30.0.0/24`. Caddy has the fixed address `172.30.0.2`, and `TRUST_PROXY` is that same address. Automatic addresses come only from `ip_range: 172.30.0.128/25`. Without it, the API (started first, because Caddy `depends_on` it) takes `.2`, and Caddy fails with "Address already in use".
+- **Logs:** both services use the `x-logging` anchor: `json-file`, at most 3 files of 10 MB each per container.
+
+Server layout (`/home/ubuntu/cs-nest`, user `ubuntu`, uid 1000, the same uid as `node` in the image):
+
+```
+compose.prod.yaml
+caddy/Caddyfile
+api.env       # chmod 600, created on the server only
+caddy.env     # ACME_EMAIL=..., created on the server only
+uploads/      # create before the first `up`
+```
+
+`compose.prod.yaml` and `caddy/` are copied from the repo (scp for now). `api.env` and `caddy.env` exist only on the server, and `.gitignore` ignores `.env*` and `*.env`. `uploads/` must exist before the first `up`; otherwise Docker creates it owned by root, and the API can't write to it.
+
+First-time setup: a swap file, since 0.5 GB of RAM leaves little room (1 GB is a rule of thumb, not a measured size):
+
+```sh
+sudo fallocate -l 1G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
+
+Then check that no existing network overlaps `172.30.0.0/24` (`ip route`), and create the folder layout above.
+
+Deploy, from `/home/ubuntu/cs-nest`:
+
+```sh
+docker compose -f compose.prod.yaml pull
+docker compose -f compose.prod.yaml run --rm api npm run migrate:deploy
+docker compose -f compose.prod.yaml up -d
+```
+
+Backfill: `docker compose -f compose.prod.yaml run --rm api node dist/prisma/backfills/<name>.js`.
 
 ### Pre-commit hook (`.husky/pre-commit`)
 
