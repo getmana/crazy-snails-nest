@@ -295,6 +295,36 @@ AppModule
 - Production applies migrations only with `npm run migrate:deploy` (npm scripts above). `npx prisma migrate dev` is for local development.
 - `npx prisma db seed` runs `ts-node -r tsconfig-paths/register prisma/seed.ts` (the `seed` entry in `prisma.config.ts`), which seeds countries (`prisma/seeds/countries.seed.ts`).
 
+### Docker image (`Dockerfile`, `.dockerignore`)
+
+The production image is built off the server (a laptop, later CI) and pulled from GHCR, which is public. One image runs the API, migrations and backfills.
+
+- **Base:** `node:${NODE_VERSION}-trixie-slim` (Debian 13 slim) in every stage. `NODE_VERSION` is a build arg that defaults to the major version in `.nvmrc`; keep the two in sync. The image uses Debian rather than Alpine because `argon2` is a native module and its build and runtime libc must match (glibc). The slim base already ships `libssl.so.3`, which the Prisma schema engine (`schema-engine-debian-openssl-3.0.x`) links against, so it installs no extra packages.
+- **Stages:**
+  1. `build`: `npm ci` (with `HUSKY=0`), `npx prisma generate`, `npm run build`. Package files are copied first, then `prisma/` and `prisma.config.ts`, then the TypeScript config and `src/`, so a code-only change reuses the `npm ci` layer.
+  2. `prod-deps`: `npm ci --omit=dev` from the package files alone. It first runs `npm pkg delete scripts.prepare` on its own copy of `package.json`, because `prepare` runs `husky`, a devDependency that isn't installed here. The runtime image gets the untouched `package.json` from the build context.
+  3. `runtime`: `node_modules` from `prod-deps`, `dist/` from `build`, plus `package.json`, `prisma.config.ts`, `prisma/schema.prisma` and `prisma/migrations/` for the Prisma CLI. `NODE_ENV=production`, `PORT=4000`, user `node`, `EXPOSE 4000`, exec-form `CMD ["node", "dist/src/main"]` (the `start:prod` command). The `org.opencontainers.image.source` label points at the GitHub repository, which links the image's GHCR package to the repo.
+- **Why `prisma` and `dotenv` are in `dependencies`:** the runtime image has no devDependencies, yet `migrate:deploy` runs the Prisma CLI, which loads `prisma.config.ts` (`import 'dotenv/config'`), and the compiled backfills import `dotenv/config` too. `typescript` also ends up in the runtime image, as an optional peer of `@prisma/client` that npm installs because the root has it.
+- **Uploads:** the app serves `<cwd>/uploads` (`FILE_UPLOAD_URL`), and `StorageService` writes there, which is `/app/uploads` in the image. The directory is created owned by `node`. Mount the host's uploads folder at `/app/uploads`. Everything else in `/app` is owned by root and read-only to the app.
+- **Environment:** the image contains no `.env` file and no secrets (`.dockerignore` excludes `.env*`). Variables come from the process environment (`docker run -e`/`--env-file`, Compose `env_file:`), which is also what the `migrate:deploy` guard reads ([decision 0003](decisions/0003-production-migrations-direct-url-guard.md)). `PORT` defaults to 4000 to match `EXPOSE`; the environment can override it.
+- **Shutdown:** Node runs as PID 1 and the app registers no SIGTERM handler (no `enableShutdownHooks()`), so a plain `docker stop` waits for the timeout and then kills it (exit 137). With an init process (`docker run --init`, Compose `init: true`) it exits on SIGTERM at once. That stops the process, but Nest's shutdown hooks still don't run.
+
+Commands:
+
+```sh
+docker build -t cs-api:local .
+
+# API
+docker run --rm -p 4000:4000 --env-file <prod env> -v "$PWD/uploads:/app/uploads" cs-api:local
+
+# Migrations (one-off, before starting the new API)
+docker run --rm -e DATABASE_URL -e DIRECT_DATABASE_URL cs-api:local npm run migrate:deploy
+docker compose run --rm api npm run migrate:deploy   # with Compose
+
+# Backfill (reads uploads, so mount them)
+docker run --rm -e DATABASE_URL -v "$PWD/uploads:/app/uploads" cs-api:local node dist/prisma/backfills/<name>.js
+```
+
 ### Pre-commit hook (`.husky/pre-commit`)
 
 1. `lint-staged` runs `eslint --fix` and `jest --findRelatedTests --passWithNoTests` on the staged `*.ts` files (`package.json` → `lint-staged`).
