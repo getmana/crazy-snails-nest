@@ -1,7 +1,7 @@
 # 0001. Rate limiting: limit visitors at Vercel, trust the frontend server by a shared secret
 
 - **Date:** 2026-11-19
-- **Status:** Accepted
+- **Status:** Partially superseded by [0004](0004-caddy-in-docker-trust-its-container-ip.md) (proxy / TRUST_PROXY part only)
 - **Flow:** [rate-limiting](../flows/rate-limiting.md)
 
 ## Context

@@ -1,4 +1,5 @@
 .env*
+*.env
 node_modules
 dist
 coverage
@@ -20,3 +21,4 @@ Dockerfile
 .dockerignore
 eslint.config.mjs
 .prettierrc
+caddy
