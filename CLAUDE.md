@@ -34,6 +34,8 @@ Keeping them current:
 - `npx prisma migrate dev`, `npx prisma generate`, `npx prisma db seed`
 - `npm run migrate:deploy`: production migrations only. Fails unless `DIRECT_DATABASE_URL` is set;
   local development stays on `npx prisma migrate dev`.
+- `docker build -t cs-api:local .`: production image (ARCHITECTURE §10, Docker image). Migrations in it:
+  `docker run --rm -e DATABASE_URL -e DIRECT_DATABASE_URL cs-api:local npm run migrate:deploy`.
 - A task is done only when lint:check, typecheck, build and the related tests pass (the same
   checks CI runs). Jest does not type-check, so typecheck is mandatory; build catches what
   typecheck doesn't (`tsconfig.build.json`, `nest-cli.json`).
