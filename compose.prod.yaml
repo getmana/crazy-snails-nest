@@ -12,6 +12,7 @@ services:
     init: true
     restart: unless-stopped
     env_file: api.env
+    mem_limit: 256m
     environment:
       TRUST_PROXY: 172.30.0.2
     volumes:
