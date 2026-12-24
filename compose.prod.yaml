@@ -13,6 +13,15 @@ services:
     restart: unless-stopped
     env_file: api.env
     mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 200
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       TRUST_PROXY: 172.30.0.2
     volumes:
