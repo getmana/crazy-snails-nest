@@ -28,6 +28,25 @@ services:
       - ./uploads:/app/uploads
     logging: *default-logging
 
+  # One-off, never started by `up`: docker compose run --rm migrate
+  migrate:
+    image: ghcr.io/getmana/crazy-snails-nest:${API_IMAGE_TAG:-latest}
+    profiles: [migrate]
+    command: npm run migrate:deploy
+    init: true
+    env_file: migrate.env
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 200
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
   caddy:
     image: caddy:2.11
     restart: unless-stopped
