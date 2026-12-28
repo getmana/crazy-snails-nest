@@ -319,7 +319,7 @@ docker run --rm -p 4000:4000 --env-file <prod env> -v "$PWD/uploads:/app/uploads
 
 # Migrations (one-off, before starting the new API)
 docker run --rm -e DATABASE_URL -e DIRECT_DATABASE_URL cs-api:local npm run migrate:deploy
-docker compose run --rm api npm run migrate:deploy   # with Compose
+docker compose run --rm migrate   # with Compose, on the server
 
 # Backfill (reads uploads, so mount them)
 docker run --rm -e DATABASE_URL -v "$PWD/uploads:/app/uploads" cs-api:local node dist/prisma/backfills/<name>.js
@@ -327,25 +327,27 @@ docker run --rm -e DATABASE_URL -v "$PWD/uploads:/app/uploads" cs-api:local node
 
 ### Production compose (`compose.prod.yaml`, `caddy/Caddyfile`)
 
-The instance runs two services under the pinned Compose project name `crazy-snails-api`, so container, network and volume names don't depend on the folder name. Why Caddy, and why the API trusts its address: [decision 0004](decisions/0004-caddy-in-docker-trust-its-container-ip.md).
+The instance runs two long-lived services, plus a one-off `migrate` service, under the pinned Compose project name `crazy-snails-api`, so container, network and volume names don't depend on the folder name. Why Caddy, and why the API trusts its address: [decision 0004](decisions/0004-caddy-in-docker-trust-its-container-ip.md).
 
-- **`api`:** the GHCR image, tag `${API_IMAGE_TAG:-latest}`. `init: true` lets `docker compose stop` end it on SIGTERM instead of waiting for SIGKILL (Shutdown above). `env_file: api.env` puts the variables in the process environment, which the `migrate:deploy` guard needs ([decision 0003](decisions/0003-production-migrations-direct-url-guard.md)). `TRUST_PROXY` is set in the file itself, not in `api.env`, and Compose `environment` wins over `env_file`. `./uploads` is mounted at `/app/uploads`. It publishes no port.
+- **`api`:** the GHCR image, tag `${API_IMAGE_TAG:-latest}`. `init: true` lets `docker compose stop` end it on SIGTERM instead of waiting for SIGKILL (Shutdown above). `env_file: api.env` puts the variables in the process environment. It must not contain `DIRECT_DATABASE_URL`, which only `migrate` gets. `TRUST_PROXY` is set in the file itself, not in `api.env`, and Compose `environment` wins over `env_file`. `./uploads` is mounted at `/app/uploads`. It publishes no port.
+- **`migrate`:** the same image, running `npm run migrate:deploy` with `env_file: migrate.env`, which holds only `DIRECT_DATABASE_URL`. It's in the `migrate` profile, so `up` never starts it, while `docker compose run --rm migrate` does. A missing `migrate.env` fails that command but not `up`. It mounts no uploads and has the same limits and hardening as `api`.
 - **`caddy`:** `caddy:2.11`, ports 80, 443 and 443/udp (HTTP/3). `./caddy` is mounted read-only at `/etc/caddy` as a directory, not the file, as the image's docs advise. The named volume `caddy_data` holds the certificates and must persist; `caddy_config` holds Caddy's saved config. `env_file: caddy.env` supplies `ACME_EMAIL`, which the Caddyfile reads as `{$ACME_EMAIL}` before parsing. Without it, Caddy refuses to start.
 - **Caddyfile:** `api.crazy-snails.com.ua` with automatic HTTPS, `encode`, and `reverse_proxy api:4000`. Caddy sets `X-Forwarded-For`/`-Proto`/`-Host` and ignores the values clients send.
 - **Network:** subnet `172.30.0.0/24`. Caddy has the fixed address `172.30.0.2`, and `TRUST_PROXY` is that same address. Automatic addresses come only from `ip_range: 172.30.0.128/25`. Without it, the API (started first, because Caddy `depends_on` it) takes `.2`, and Caddy fails with "Address already in use".
-- **Logs:** both services use the `x-logging` anchor: `json-file`, at most 3 files of 10 MB each per container.
+- **Logs:** all services use the `x-logging` anchor: `json-file`, at most 3 files of 10 MB each per container.
 
 Server layout (`/home/ubuntu/cs-nest`, user `ubuntu`, uid 1000, the same uid as `node` in the image):
 
 ```
 compose.prod.yaml
 caddy/Caddyfile
-api.env       # chmod 600, created on the server only
+api.env       # chmod 600, created on the server only; no DIRECT_DATABASE_URL
+migrate.env   # chmod 600, created on the server only; DIRECT_DATABASE_URL and nothing else
 caddy.env     # ACME_EMAIL=..., created on the server only
 uploads/      # create before the first `up`
 ```
 
-`compose.prod.yaml` and `caddy/` are copied from the repo (scp for now). `api.env` and `caddy.env` exist only on the server, and `.gitignore` ignores `.env*` and `*.env`. `uploads/` must exist before the first `up`; otherwise Docker creates it owned by root, and the API can't write to it.
+`compose.prod.yaml` and `caddy/` are copied from the repo (scp for now). `api.env`, `migrate.env` and `caddy.env` exist only on the server, and `.gitignore` ignores `.env*` and `*.env`. `uploads/` must exist before the first `up`; otherwise Docker creates it owned by root, and the API can't write to it.
 
 First-time setup: a swap file, since 0.5 GB of RAM leaves little room (1 GB is a rule of thumb, not a measured size):
 
@@ -363,7 +365,7 @@ Deploy, from `/home/ubuntu/cs-nest`:
 
 ```sh
 docker compose -f compose.prod.yaml pull
-docker compose -f compose.prod.yaml run --rm api npm run migrate:deploy
+docker compose -f compose.prod.yaml run --rm migrate
 docker compose -f compose.prod.yaml up -d
 ```
 
