@@ -31,7 +31,7 @@ This is the backend, built as a hands-on learning project to grow NestJS and API
 - **Multer** — file upload (memory storage)
 - **@nestjs/throttler** — rate limiting
 - **Jest** — unit tests
-- **GitHub Actions** — CI
+- **GitHub Actions** — CI and deploys
 
 ## Architecture highlights
 

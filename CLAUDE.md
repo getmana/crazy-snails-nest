@@ -36,9 +36,9 @@ Keeping them current:
   local development stays on `npx prisma migrate dev`.
 - `docker build -t cs-api:local .`: production image (ARCHITECTURE §10, Docker image). Migrations in it:
   `docker run --rm -e DATABASE_URL -e DIRECT_DATABASE_URL cs-api:local npm run migrate:deploy`.
-- Production server (ARCHITECTURE §10, Production compose): `docker compose -f compose.prod.yaml pull`,
-  then `docker compose -f compose.prod.yaml run --rm migrate`, then `up -d`. `migrate` reads
-  `DIRECT_DATABASE_URL` from `migrate.env`; the `api` service must never get it.
+- Production deploys run on a push to `master` (`.github/workflows/deploy.yml`, ARCHITECTURE §10, Deploy).
+  By hand on the server: `./deploy.sh <image-tag>`. The `migrate` service reads `DIRECT_DATABASE_URL`
+  from `migrate.env`; the `api` service must never get it.
 - A task is done only when lint:check, typecheck, build and the related tests pass (the same
   checks CI runs). Jest does not type-check, so typecheck is mandatory; build catches what
   typecheck doesn't (`tsconfig.build.json`, `nest-cli.json`).

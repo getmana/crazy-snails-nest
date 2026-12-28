@@ -3,8 +3,8 @@ name: CI
 on:
   pull_request:
     branches: [master]
-  push:
-    branches: [master]
+  # Pushes to master run it through deploy.yml
+  workflow_call:
 
 permissions:
   contents: read

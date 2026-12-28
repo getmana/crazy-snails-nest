@@ -297,7 +297,7 @@ AppModule
 
 ### Docker image (`Dockerfile`, `.dockerignore`)
 
-The production image is built off the server (a laptop, later CI) and pulled from GHCR, which is public. One image runs the API, migrations and backfills.
+The production image is built off the server (by the deploy workflow) and pulled from GHCR, which is public. One image runs the API, migrations and backfills.
 
 - **Base:** `node:${NODE_VERSION}-trixie-slim` (Debian 13 slim) in every stage. `NODE_VERSION` is a build arg that defaults to the major version in `.nvmrc`; keep the two in sync. The image uses Debian rather than Alpine because `argon2` is a native module and its build and runtime libc must match (glibc). The slim base already ships `libssl.so.3`, which the Prisma schema engine (`schema-engine-debian-openssl-3.0.x`) links against, so it installs no extra packages.
 - **Stages:**
@@ -336,18 +336,20 @@ The instance runs two long-lived services, plus a one-off `migrate` service, und
 - **Network:** subnet `172.30.0.0/24`. Caddy has the fixed address `172.30.0.2`, and `TRUST_PROXY` is that same address. Automatic addresses come only from `ip_range: 172.30.0.128/25`. Without it, the API (started first, because Caddy `depends_on` it) takes `.2`, and Caddy fails with "Address already in use".
 - **Logs:** all services use the `x-logging` anchor: `json-file`, at most 3 files of 10 MB each per container.
 
-Server layout (`/home/ubuntu/cs-nest`, user `ubuntu`, uid 1000, the same uid as `node` in the image):
+Server layout (`/home/ubuntu/crazy-snails-api`, user `ubuntu`, uid 1000, the same uid as `node` in the image):
 
 ```
-compose.prod.yaml
+compose.yaml  # compose.prod.yaml from the repo
 caddy/Caddyfile
+deploy.sh     # deploy/deploy.sh from the repo
+.env          # API_IMAGE_TAG=<deployed tag>, written by deploy.sh
 api.env       # chmod 600, created on the server only; no DIRECT_DATABASE_URL
 migrate.env   # chmod 600, created on the server only; DIRECT_DATABASE_URL and nothing else
 caddy.env     # ACME_EMAIL=..., created on the server only
 uploads/      # create before the first `up`
 ```
 
-`compose.prod.yaml` and `caddy/` are copied from the repo (scp for now). `api.env`, `migrate.env` and `caddy.env` exist only on the server, and `.gitignore` ignores `.env*` and `*.env`. `uploads/` must exist before the first `up`; otherwise Docker creates it owned by root, and the API can't write to it.
+The deploy workflow copies `compose.yaml`, `caddy/Caddyfile` and `deploy.sh` from the repo. `api.env`, `migrate.env` and `caddy.env` exist only on the server, and `.gitignore` ignores `.env*` and `*.env`. `uploads/` must exist before the first `up`; otherwise Docker creates it owned by root, and the API can't write to it.
 
 First-time setup: a swap file, since 0.5 GB of RAM leaves little room (1 GB is a rule of thumb, not a measured size):
 
@@ -361,15 +363,22 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
 Then check that no existing network overlaps `172.30.0.0/24` (`ip route`), and create the folder layout above.
 
-Deploy, from `/home/ubuntu/cs-nest`:
+Backfill, from the same folder: `docker compose run --rm api node dist/prisma/backfills/<name>.js`.
 
-```sh
-docker compose -f compose.prod.yaml pull
-docker compose -f compose.prod.yaml run --rm migrate
-docker compose -f compose.prod.yaml up -d
-```
+### Deploy (`.github/workflows/deploy.yml`, `deploy/deploy.sh`)
 
-Backfill: `docker compose -f compose.prod.yaml run --rm api node dist/prisma/backfills/<name>.js`.
+Why SSH from GitHub Actions, on every merge: [decision 0005](decisions/0005-deploy-from-github-actions-over-ssh.md).
+
+- **Triggers:** pushes to `master`, except ones that change only docs, and manual runs (`workflow_dispatch`).
+- **Settings:** one concurrency group that never cancels a running deploy, because it may be mid-migration.
+- **Jobs**, each needing the previous one:
+  1. `ci`: calls `ci.yml`.
+  2. `image`: builds the image and pushes it to GHCR as `<short-sha>` and `latest`, with `GITHUB_TOKEN`.
+  3. `deploy` (environment `production`): copies the config over SSH, runs `deploy.sh <short-sha>` on the server, then requests `/stories` through the public URL.
+- **`deploy.sh`:** pull → reload Caddy → `migrate` → write the tag to `.env` → `up -d` → delete unused images older than two weeks. It stops at the first failure, so a failed migration leaves the old API running.
+- **Settings in GitHub** (environment `production`): secret `DEPLOY_SSH_KEY`, variable `DEPLOY_KNOWN_HOSTS`.
+- **Migrations run while the old API still serves**, so each one must work with the previous version of the code. Remove or rename a column in a later deploy than the code that stops using it.
+- **Rollback:** on the server, set the old tag in `.env` and run `docker compose up -d`. The schema isn't rolled back.
 
 ### Pre-commit hook (`.husky/pre-commit`)
 
@@ -381,7 +390,7 @@ Backfill: `docker compose -f compose.prod.yaml run --rm api node dist/prisma/bac
 
 ### CI (`.github/workflows/ci.yml`)
 
-- **Triggers:** pull requests to `master` and pushes to `master`.
+- **Triggers:** pull requests to `master`, and calls from `deploy.yml` on pushes to `master`.
 - **Settings:** `permissions: contents: read`, and a concurrency group per ref that cancels in-progress runs.
 - **Job:** `lint-build-test` on `ubuntu-latest`, with a 10-minute timeout. It uses `actions/checkout@v7` and `actions/setup-node@v7`, which takes the Node version from `.nvmrc` and caches npm. Steps, in order:
   1. `npm ci` (with `HUSKY=0`)
